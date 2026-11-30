@@ -36,7 +36,20 @@ ap.add_argument("--end-tick", type=int, default=75000)
 ap.add_argument("--boot", type=int, default=2000)
 ap.add_argument("--seed", type=int, default=42)
 ap.add_argument("--out", default="cohort_matched.tsv")
+lap.add_argument("--arm", default="null",
+                choices=["null", "realistic", "loud", "veryloud",
+                         "skewmild", "skewstrong"])
 args = ap.parse_args()
+
+NOMINAL = {
+    "null": 0.01,
+    "realistic": 0.01,
+    "loud": 0.01,
+    "veryloud": 0.01,
+    "skewmild": 0.0125,
+    "skewstrong": 0.02
+}[args.arm]
+
 
 # Non-overlapping cohorts.
 COHORTS = [
@@ -125,15 +138,17 @@ def get_singletons(path):
 
 
 # Read all matching replicates.
-paths = sorted(
-    p for p in glob.glob(
-        os.path.join(args.directory, "null_rep*.trees")
-    )
+paths = sorted(glob.glob(
+    os.path.join(args.directory, f"{args.arm}_rep*.trees")
+))
+
+paths = [
+    p for p in paths
     if re.fullmatch(
-        r"null_rep\d+\.trees",
+        rf"{args.arm}_rep\d+\.trees",
         os.path.basename(p)
     )
-)
+]
 
 if not paths:
     ap.error("No null replicate tree files found")
@@ -167,7 +182,8 @@ rng = np.random.default_rng(args.seed)
 output = []
 
 print("\nCOHORT-MATCHED SINGLETON RECOVERY")
-print("Expected ratio under neutrality = 1\n")
+print(f"Arm: {args.arm}")
+print("Neutral expectation = 1; selection may reduce recovery.\n")
 
 for name, _, _ in COHORTS:
 
@@ -213,8 +229,8 @@ for name, _, _ in COHORTS:
         f"Age {name:6s} | "
         f"births={int(bn):9,d} | "
         f"singletons={int(sn):7,d} | "
-        f"birth/nom={mean_birth/0.01:.5f} | "
-        f"sing/nom={mean_sing/0.01:.5f} | "
+        f"birth/nom={mean_birth/NOMINAL:.5f} | "
+        f"sing/nom={mean_sing/NOMINAL:.5f} | "
         f"sing/birth={ratio:.5f} +/- {se:.5f}"
     )
 
@@ -223,8 +239,8 @@ for name, _, _ in COHORTS:
         "reps": len(R),
         "birth_n": int(bn),
         "singleton_n": int(sn),
-        "birth_over_nom": mean_birth / 0.01,
-        "singleton_over_nom": mean_sing / 0.01,
+        "birth_over_nom": mean_birth / NOMINAL,
+        "singleton_over_nom": mean_sing / NOMINAL,
         "singleton_over_birth": ratio,
         "se": se
     })

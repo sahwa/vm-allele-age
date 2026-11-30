@@ -6,11 +6,11 @@
 #   sbatch --array=1-600 run_armA_oligo.sh
 #SBATCH -A visscher-wray.prj
 #SBATCH --job-name=stabA
-#SBATCH --mem=48G
+#SBATCH --mem=40G
 #SBATCH --partition=short
 #SBATCH --output=armA_%A_%a.out
 #SBATCH --error=armA_%A_%a.err
-#SBATCH --array=61
+#SBATCH --array=62-600
 
 BASE=/well/visscher-wray/users/uwu199/projects/vm-allele-age/simulations
 CONFIG=${BASE}/scripts/v5/armA_jobs.tsv
@@ -42,7 +42,7 @@ slim -s $((20261117 + SLURM_ARRAY_TASK_ID)) \
     -d "MU=${MU}" -d "NE=${NE}" -d "PI_TARGET=${PI_TARGET}" -d "L=${L}" \
     -d "V_S=${V_S}" -d "NEUTRAL=${NEUTRAL}" \
     -d "MEAN_EFFECT=${MEAN_EFFECT}" -d "SD_EFFECT=${SD_EFFECT}" \
-    -d "END_TICK=${END_TICK}" -d "CKPT_EVERY=${END_TICK}" -d "LOG_EVERY=500" \
+    -d "END_TICK=${END_TICK}" -d "CKPT_EVERY=${END_TICK}" -d "LOG_EVERY=500" \squeu
     -d "outfile='${OUT}'" \
     "${SLIM_SCRIPT}"
 

@@ -1,0 +1,109 @@
+// Growth arm: arm A's stabilising-selection model on a realistic (scaled) CEU history.
+//
+// Population sizes follow the single-deme CEU lineage of the Relate / OutOfAfrica_4J17
+// history used in daikitag/ukb-simulation, multiplied by SCALE (floored at MIN_N).
+// Generations and selection are NOT rescaled: rare-lineage dynamics depend only on growth
+// ratios and s, so kappa at a fixed sample fraction is unchanged by SCALE.
+//
+// Outputs (OUT = prefix):
+//   OUT.trees       full final generation (subsample to f = 0.007 / 0.07 when extracting)
+//   OUT.birth.tsv   n_birth, sum_beta2 over every m2 mutation ever created (the denominator)
+//   OUT.demog.tsv   tau, N actually simulated (feed this to kappa_exact for predictions)
+//   OUT.meta.tsv    end_tick etc. (pass end_tick to the extraction script as --end-tick)
+//
+// Example:
+//   slim -d SEED=1 -d V_S=5.0 -d "OUT='realistic_rep1'" growth_armB.slim
+//   slim -d SEED=1 -d NEUTRAL=T -d "OUT='null_rep1'" growth_armB.slim
+
+// N(tau) for tau generations before present: CEU lineage, scaled
+function (float$)N_at(numeric$ tau) {
+	if (tau >= 4727) n = 13010.0;                                       // ancestral
+	else if (tau >= 1827) n = 3261.0;                                   // out of Africa
+	else if (tau >= 185) n = 28303.0 * (2894.0/28303.0)^((tau-185)/(1827-185));  // slow growth
+	else if (tau >= 133) n = 37628.0;
+	else if (tau >= 96) n = 183812.0;
+	else if (tau >= 69) n = 604020.0;
+	else if (tau >= 50) n = 1317440.0;
+	else if (tau >= 36) n = 2376076.0;
+	else n = 6798254.0;                                                 // last 36 generations
+	return max(asFloat(MIN_N), SCALE * n);
+}
+
+initialize() {
+	if (!exists("SEED"))        defineConstant("SEED", 1);
+	if (!exists("OUT"))         defineConstant("OUT", "growth_rep1");
+	if (!exists("V_S"))         defineConstant("V_S", 5.0);    // fitness width
+	if (!exists("V_E"))         defineConstant("V_E", 1.0);    // environmental variance
+	if (!exists("MEAN_EFFECT")) defineConstant("MEAN_EFFECT", 0.0);
+	if (!exists("SD_EFFECT"))   defineConstant("SD_EFFECT", 0.1);
+	if (!exists("NEUTRAL"))     defineConstant("NEUTRAL", F);
+	if (!exists("L"))           defineConstant("L", 5e6);      // bp
+	if (!exists("U_TRAIT"))     defineConstant("U_TRAIT", 0.0256); // trait mutations per gamete
+	if (!exists("REC"))         defineConstant("REC", 1e-6);   // per bp per generation
+	if (!exists("SCALE"))       defineConstant("SCALE", 0.05); // final N = 340k
+	if (!exists("MIN_N"))       defineConstant("MIN_N", 2000); // floor for the scaled ancient epochs
+	setSeed(SEED);
+
+	initializeTreeSeq(timeUnit="generations");
+	initializeMutationRate(U_TRAIT / L);
+	initializeMutationType("m2", 0.5, "n", MEAN_EFFECT, SD_EFFECT);  // selectionCoeff holds beta
+	m2.convertToSubstitution = F;                                      // fixed effects stay in z
+	initializeGenomicElementType("g1", m2, 1.0);
+	initializeGenomicElement(g1, 0, asInteger(L) - 1);
+	initializeRecombinationRate(REC);
+}
+
+1 early() {
+	defineConstant("N_ANC", asInteger(round(N_at(5000))));
+	if (!exists("BURN")) defineConstant("BURN", 10 * N_ANC);
+	defineConstant("TOTAL", BURN + 4727);
+	sim.addSubpop("p1", N_ANC);
+	community.rescheduleScriptBlock(s1, start=TOTAL, end=TOTAL);
+	defineGlobal("BIRTH_N", 0);
+	defineGlobal("BIRTH_S2", 0.0);
+	catn("N_ANC=" + N_ANC + "  BURN=" + BURN + "  TOTAL=" + TOTAL + "  final N=" + round(N_at(0)));
+}
+
+// demography: set the size of the generation produced this tick
+early() {
+	tau = TOTAL - community.tick;
+	if (tau < 4727) {
+		n = asInteger(round(N_at(tau)));
+		if (p1.individualCount != n) p1.setSubpopulationSize(n);
+	}
+}
+
+// log every new trait mutation's effect: the empirical "new mutation" denominator
+mutation(m2) {
+	defineGlobal("BIRTH_N", BIRTH_N + 1);
+	defineGlobal("BIRTH_S2", BIRTH_S2 + mut.selectionCoeff^2);
+	return T;
+}
+
+// effects act only through the phenotype
+mutationEffect(m2) { return 1.0; }
+
+// Gaussian stabilising selection on z = g + e, optimum 0
+late() {
+	inds = p1.individuals;
+	g = inds.sumOfMutationsOfType(m2);
+	if (community.tick % 1000 == 0 | TOTAL - community.tick < 40)        // burn-in: every 1000; end: every tick
+		catn(community.tick + "\ttau=" + (TOTAL - community.tick) + "\tN=" + size(inds) +
+			"\tmean_g=" + mean(g) + "\tV_G=" + var(g));
+	if (NEUTRAL) return;
+	z = g + rnorm(size(inds), 0.0, sqrt(V_E));
+	inds.fitnessScaling = exp(-(z^2) / (2.0 * V_S));
+}
+
+s1 2 late() {
+	sim.treeSeqOutput(OUT + ".trees");
+	writeFile(OUT + ".birth.tsv", c("n_birth\tsum_beta2", BIRTH_N + "\t" + BIRTH_S2));
+	taus = 0:6000;
+	writeFile(OUT + ".demog.tsv",
+		c("tau\tN", sapply(taus, "applyValue + '\t' + round(N_at(applyValue));")));
+	writeFile(OUT + ".meta.tsv",
+		c("end_tick\tburn\tscale\tmin_n\tV_S\tV_E\tmean_effect\tsd_effect\tneutral\tU_trait",
+		  paste(c(TOTAL, BURN, SCALE, MIN_N, V_S, V_E, MEAN_EFFECT, SD_EFFECT, NEUTRAL, U_TRAIT), sep="\t")));
+	catn("done: " + OUT);
+}
+
