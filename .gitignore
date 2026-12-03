@@ -11,6 +11,7 @@
 *.csv
 !example_*.csv
 *.tsv
+*.npz
 
 # Python
 __pycache__/

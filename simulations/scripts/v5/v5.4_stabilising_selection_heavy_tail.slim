@@ -1,0 +1,127 @@
+// Arm C: fitness effects drawn directly from the Simons et al. (2025) distribution.
+//
+// Same scaled CEU growth history as arm B, but there is no trait and no stabilising selection.
+// Each new mutation gets its own s, drawn from the Simons-derived values (your colleague's
+// simulated_s_*.csv), optionally plus a strongly selected tail. Fitness: heterozygote 1 - s/2,
+// homozygote 1 - s (dominance 0.5). For rare alleles this is identical to the Simons model.
+//
+// Effect sizes are NOT simulated. In the Simons model beta depends on nothing but s, so beta is
+// attached afterwards: beta^2 = c * s^(2 tau) * chi2_1. Then
+//     kappa_tau = E[s^(2 tau) | sample singleton] / E[s^(2 tau) at birth],
+// for any coupling tau, from a single run. The birth log keeps sum s^(2 tau) for TAUS below.
+//
+// Tail options (TAIL_FRAC of new mutations come from the tail instead of the file):
+//   TAIL = "none"     no tail (file values only; they stop at s = 0.01)
+//   TAIL = "logunif"  s log-uniform on [TAIL_LO, TAIL_HI]           (default 0.01 - 0.1)
+//   TAIL = "agarwal"  s = 2*hs, hs lognormal(median LOF_MED, sdlog LOF_SDLOG), LoF-like
+//   s is capped at S_MAX (default 1, i.e. heterozygote cost <= 50%).
+//
+// Example:
+//   slim -d SEED=1 -d "S_FILE='simulated_s_001.csv'" -d "OUT='bulk_rep1'" growth_armC.slim
+//   slim -d SEED=1 -d "S_FILE='simulated_s_001.csv'" -d "TAIL='agarwal'" -d TAIL_FRAC=0.02 \
+//        -d "OUT='lof2_rep1'" growth_armC.slim
+// Quick test:  add -d SCALE=0.002 -d MIN_N=500 -d L=1e5
+
+function (float$)N_at(numeric$ tau) {
+	if (tau >= 4727) n = 13010.0;
+	else if (tau >= 1827) n = 3261.0;
+	else if (tau >= 185) n = 28303.0 * (2894.0/28303.0)^((tau-185)/(1827-185));
+	else if (tau >= 133) n = 37628.0;
+	else if (tau >= 96) n = 183812.0;
+	else if (tau >= 69) n = 604020.0;
+	else if (tau >= 50) n = 1317440.0;
+	else if (tau >= 36) n = 2376076.0;
+	else n = 6798254.0;
+	return max(asFloat(MIN_N), SCALE * n);
+}
+
+// one draw of s (Simons convention: heterozygote cost s/2)
+function (float$)draw_s(void) {
+	if (TAIL_FRAC > 0 & runif(1) < TAIL_FRAC) {
+		if (TAIL == "logunif") s = 10^runif(1, log10(TAIL_LO), log10(TAIL_HI));
+		else if (TAIL == "agarwal") s = 2.0 * exp(rnorm(1, log(LOF_MED), LOF_SDLOG));
+		else stop("unknown TAIL " + TAIL);
+	} else s = sample(S_VALUES, 1);
+	return min(s, S_MAX);
+}
+
+initialize() {
+	if (!exists("SEED"))      defineConstant("SEED", 1);
+	if (!exists("OUT"))       defineConstant("OUT", "armC_rep1");
+	if (!exists("S_FILE"))    defineConstant("S_FILE", "simulated_s_001.csv");
+	if (!exists("TAIL"))      defineConstant("TAIL", "none");
+	if (!exists("TAIL_FRAC")) defineConstant("TAIL_FRAC", 0.0);
+	if (!exists("TAIL_LO"))   defineConstant("TAIL_LO", 0.01);
+	if (!exists("TAIL_HI"))   defineConstant("TAIL_HI", 0.1);
+	if (!exists("LOF_MED"))   defineConstant("LOF_MED", 0.018);   // Agarwal et al.: median hs
+	if (!exists("LOF_SDLOG")) defineConstant("LOF_SDLOG", 1.53);  // gives mean hs ~ 5%
+	if (!exists("S_MAX"))     defineConstant("S_MAX", 1.0);
+	if (!exists("L"))         defineConstant("L", 5e6);
+	if (!exists("U"))         defineConstant("U", 0.0256);        // selected mutations per gamete
+	if (!exists("REC"))       defineConstant("REC", 1e-6);        // ~independent sites; 1e-8 for linkage
+	if (!exists("SCALE"))     defineConstant("SCALE", 0.05);
+	if (!exists("MIN_N"))     defineConstant("MIN_N", 2000);
+	defineConstant("TAUS", c(0.0, 0.1, 0.25, 0.4, 0.5));
+	setSeed(SEED);
+
+	lines = readFile(S_FILE);
+	lines = lines[1:(size(lines) - 1)];                          // skip the header
+	lines = lines[lines != ""];                                  // drop blank lines (e.g. trailing newline)
+	vals = asFloat(lines);
+	defineConstant("S_VALUES", vals[!isNAN(vals) & vals > 0]);
+	catn("read " + size(S_VALUES) + " s values from " + S_FILE + ", mean " + mean(S_VALUES));
+
+	initializeTreeSeq(timeUnit="generations");
+	initializeMutationRate(U / L);
+	initializeMutationType("m1", 0.5, "s", "return -draw_s();");  // selectionCoeff = -s
+	initializeGenomicElementType("g1", m1, 1.0);
+	initializeGenomicElement(g1, 0, asInteger(L) - 1);
+	initializeRecombinationRate(REC);
+}
+
+1 early() {
+	defineConstant("N_ANC", asInteger(round(N_at(5000))));
+	if (!exists("BURN")) defineConstant("BURN", 10 * N_ANC);
+	defineConstant("TOTAL", BURN + 4727);
+	sim.addSubpop("p1", N_ANC);
+	community.rescheduleScriptBlock(s1, start=TOTAL, end=TOTAL);
+	defineGlobal("BIRTH_N", 0);
+	defineGlobal("BIRTH_TAIL", 0);
+	defineGlobal("BIRTH_SUMS", rep(0.0, size(TAUS)));
+	catn("N_ANC=" + N_ANC + "  BURN=" + BURN + "  TOTAL=" + TOTAL + "  final N=" + round(N_at(0)));
+}
+
+early() {
+	tau = TOTAL - community.tick;
+	if (tau < 4727) {
+		n = asInteger(round(N_at(tau)));
+		if (p1.individualCount != n) p1.setSubpopulationSize(n);
+	}
+}
+
+// birth log: the denominator for every tau
+mutation(m1) {
+	s = -mut.selectionCoeff;
+	defineGlobal("BIRTH_N", BIRTH_N + 1);
+	defineGlobal("BIRTH_SUMS", BIRTH_SUMS + s^(2 * TAUS));
+	if (s > 0.01) defineGlobal("BIRTH_TAIL", BIRTH_TAIL + 1);
+	return T;
+}
+
+2: early() {
+	if (community.tick % 1000 == 0 | TOTAL - community.tick < 40)
+		catn(community.tick + "\ttau=" + (TOTAL - community.tick) + "\tN=" + p1.individualCount +
+			"\tsegregating=" + size(sim.mutations) + "\tmean_fitness=" + mean(p1.cachedFitness(NULL)));
+}
+
+s1 2 late() {
+	sim.treeSeqOutput(OUT + ".trees");
+	writeFile(OUT + ".birth.tsv", c("n_birth\tn_birth_s_gt_0.01\t" + paste("sum_s2tau_" + TAUS, sep="\t"),
+		paste(c(BIRTH_N, BIRTH_TAIL, BIRTH_SUMS), sep="\t")));
+	writeFile(OUT + ".demog.tsv", c("tau\tN", sapply(0:6000, "applyValue + '\t' + round(N_at(applyValue));")));
+	writeFile(OUT + ".meta.tsv",
+		c("end_tick\tburn\tscale\tmin_n\ts_file\ttail\ttail_frac\ttail_lo\ttail_hi\tlof_med\tlof_sdlog\ts_max\tU\trec\tseed",
+		  paste(c(TOTAL, BURN, SCALE, MIN_N, S_FILE, TAIL, TAIL_FRAC, TAIL_LO, TAIL_HI, LOF_MED, LOF_SDLOG,
+		          S_MAX, U, REC, SEED), sep="\t")));
+	catn("done: " + OUT);
+}
